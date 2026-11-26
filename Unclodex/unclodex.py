@@ -1,21 +1,40 @@
-"""UNCLODEX - single-file command UI.  Everything (icon, docs, banner) is inside this file.
+"""UNCLODEX - single-file command UI.  Docs and banner are inside this file; the icon is unclodex.ico.
 
   pip install textual textual-serve pywebview     (or:  python unclodex.py --install)
   python unclodex.py            native window (no console; rename to .pyw for zero flash)
   python unclodex.py --tui      run in the terminal instead
   python unclodex.py --console  native window, but stay attached to this console (debugging)
   python unclodex.py --embed-logo logo.txt   bake your logo .txt into this file
+  python unclodex.py --terminal-profile      Windows Terminal profile with the UNCLODEX tab icon
 
-Optional overrides, next to this file:  logo.txt (ASCII art background),
-unclodex.ico (window icon), docs/<language>/<NN_topic>.md (extra or replacement docs).
+Optional, next to this file:  logo.txt (ASCII art background),
+docs/<language>/<NN_topic>.md (extra or replacement docs).
+The window icon is unclodex.ico: keep it in the same folder as this file.
 """
 from __future__ import annotations
+
+# --- bootstrap: runs before the third-party imports below, so --install works on a fresh machine ---
+import importlib.util
+import subprocess
+import sys
+
+if "--install" in sys.argv[1:]:
+    raise SystemExit(subprocess.call(
+        [sys.executable, "-m", "pip", "install", "textual", "textual-serve", "pywebview"]))
+if importlib.util.find_spec("textual") is None:  # rich is installed together with textual
+    _msg = "UNCLODEX needs a few packages first.\n\nRun this once:\n\n    python unclodex.py --install"
+    if sys.stdout is None:  # no console (pythonw): show a message box instead
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(0, _msg, "UNCLODEX", 0x10)
+    raise SystemExit(_msg)
 
 import asyncio
 import os
 import platform
+import random
 import re
 import shlex
+import textwrap
 import time
 from dataclasses import dataclass
 from functools import lru_cache, partial
@@ -40,7 +59,7 @@ from textual.widgets.option_list import Option
 
 VERSION = "0.1.0"
 APP_NAME = "UNCLODEX"                              # window title
-ICON_PATH = Path(__file__).with_name("unclodex.ico")  # optional override of the built-in icon
+ICON_PATH = Path(__file__).with_name("unclodex.ico")  # window / taskbar icon, keep next to this file
 
 BUILTIN_LOGO = r"""
  _   _  _   _   ____  _       ___   ____   _____ __  __
@@ -50,95 +69,6 @@ BUILTIN_LOGO = r"""
  \___/ |_| \_| \____||_____| \___/ |____/ |_____|/_/\_\
 """
 
-ICON_B64 = """
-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
-"""
 MIN_LOGO_W = 24  # don't draw a logo smaller than this
 HISTORY_FILE = Path.home() / ".local" / "state" / "unclodex" / "history"
 
@@ -151,6 +81,8 @@ CSS_TEXT = """
 #log { height: 1fr; padding: 0 1; background: $surface; }
 #prompt { dock: bottom; border: tall $accent; }
 #prompt:focus { border: tall $success; }
+MatrixScreen { background: black; }
+#rain { width: 100%; height: 100%; }
 TutorialScreen { align: center middle; }
 #tut { width: 72; max-width: 95%; height: auto; max-height: 92%; border: round $accent;
       background: $surface; padding: 1 2; }
@@ -455,7 +387,7 @@ class DocsScreen(Screen):
     PANES = ("langs", "topics", "scroll")
     BINDINGS = [
         Binding("escape", "back", "Back"),
-        Binding("left,h", "pane(-1)", "◀ ▶ Panes"),
+        Binding("left,h", "pane(-1)", "← → Panes"),
         Binding("right,l", "pane(1)", show=False),
     ]
 
@@ -566,7 +498,7 @@ Type `docs` to open the learning docs: **language → topic → info**.
     ("Make it yours", """\
 - `theme` cycles the colour themes
 - `bg` toggles the logo background
-- `icons` switches emoji icons and plain ASCII icons
+- `matrix`, `boot`, `about`, `say hi` are for fun, and `demo` runs a show of everything
 - **Ctrl+L** clears the screen"""),
     ("You're ready", """\
 - `run <command>` runs a shell command and shows its output
@@ -645,6 +577,113 @@ class TutorialScreen(ModalScreen[None]):
         self.show_page()
 
 
+# ======================= show-off =======================
+class MatrixScreen(Screen):
+    """Digital rain. Any key exits, or it ends by itself."""
+
+    CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@#$%&*+=<>"
+    STYLES = ([Style(color="white", bold=True)] + [Style(color="#9dff9d", bold=True)] * 3
+              + [Style(color="#00d000")] * 5 + [Style(color="#008a00")] * 5
+              + [Style(color="#004d00")] * 4)  # index = age of the character, 0 = head
+
+    def __init__(self, seconds: float = 8.0) -> None:
+        super().__init__()
+        self.seconds = seconds
+        self.dim = (0, 0)
+
+    def compose(self) -> ComposeResult:
+        yield Static(id="rain")
+
+    def on_mount(self) -> None:
+        self.set_interval(1 / 14, self.tick)
+        self.set_timer(self.seconds, self.close)
+
+    def on_key(self) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self.app.screen is self:
+            self.app.pop_screen()
+
+    def tick(self) -> None:
+        w, h = self.size.width, self.size.height
+        if not w or not h:
+            return
+        if (w, h) != self.dim:  # first frame or resized
+            self.dim = (w, h)
+            self.age = [[99] * w for _ in range(h)]
+            self.glyph = [[" "] * w for _ in range(h)]
+            self.heads: list[int | None] = [None] * w
+        for row in self.age:
+            for c in range(w):
+                if row[c] < 99:
+                    row[c] += 1
+        for c in range(w):
+            y = self.heads[c]
+            if y is None:
+                if random.random() < 0.02:
+                    self.heads[c] = 0
+            elif y < h:
+                self.age[y][c] = 0
+                self.glyph[y][c] = random.choice(self.CHARS)
+                self.heads[c] = y + 1
+            else:
+                self.heads[c] = None
+        n = len(self.STYLES)
+        t = Text(no_wrap=True, overflow="crop")
+        for r in range(h):
+            for c in range(w):
+                a = self.age[r][c]
+                t.append(self.glyph[r][c] if a < n else " ", self.STYLES[a] if a < n else None)
+            if r < h - 1:
+                t.append("\n")
+        self.query_one("#rain", Static).update(t)
+
+
+BOOT_LINES = [("core", "loading unclodex"), ("docs", "indexing {topics} topics"), ("themes", "5 loaded"),
+              ("palette", "ready"), ("network", "not needed"), ("ai", "none. human-made only")]
+
+
+async def _boot_task(app) -> None:
+    topics = sum(len(v) for v in index_docs().values())
+    app.write("[dim]UNCLODEX BIOS v" + VERSION + "[/]")
+    for name, msg in BOOT_LINES:
+        await asyncio.sleep(0.4)
+        app.write(f"[bold green][ OK ][/] [bold]{name:<8}[/] {msg.format(topics=topics)}")
+    await asyncio.sleep(0.5)
+    app.write("[bold cyan]boot complete. type help.[/]")
+
+
+DEMO = [  # (what gets typed, seconds to hold before the next step)
+    ("boot", 4.0),
+    ("about", 3.0),
+    ("theme nord", 1.5),
+    ("theme tokyo-night", 1.5),
+    ("docs python loops", 4.5),
+    ("matrix 4", 4.5),
+    ("say learn to code. no ai needed.", 3.0),
+    ("theme textual-dark", 1.0),
+]
+
+
+async def _demo_task(app) -> None:
+    prompt = app.screen_stack[0].query_one(PromptInput)
+    for line, hold in DEMO:
+        while len(app.screen_stack) > 1:  # close any screen from the previous step
+            await app.pop_screen()
+        prompt.focus()
+        for i in range(1, len(line) + 1):  # typing animation
+            prompt.value = line[:i]
+            prompt.cursor_position = i
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.35)
+        prompt.value = ""
+        await app.run_line(line)
+        await asyncio.sleep(hold)
+    while len(app.screen_stack) > 1:
+        await app.pop_screen()
+
+
 # ======================= commands =======================
 @dataclass
 class Command:
@@ -652,17 +691,15 @@ class Command:
     help: str
     handler: Callable[..., Any]
     aliases: tuple[str, ...] = ()
-    icon: tuple[str, str] = ("•", "*")  # (emoji, ascii fallback)
 
 
 class Registry:
     def __init__(self) -> None:
         self._cmds: dict[str, Command] = {}
 
-    def register(self, name: str, help: str = "", aliases: tuple[str, ...] = (),
-                 icon: tuple[str, str] = ("•", "*")):
+    def register(self, name: str, help: str = "", aliases: tuple[str, ...] = ()):
         def deco(fn):
-            cmd = Command(name, help, fn, tuple(aliases), icon)
+            cmd = Command(name, help, fn, tuple(aliases))
             for key in (name, *aliases):
                 self._cmds[key] = cmd
             return fn
@@ -682,36 +719,36 @@ registry = Registry()
 THEMES = ["textual-dark", "nord", "gruvbox", "tokyo-night", "textual-light"]
 
 
-@registry.register("help", "List all commands", aliases=("?",), icon=("❓", "?"))
+@registry.register("help", "List all commands", aliases=("?",))
 async def _help(app, args):
     for c in registry.unique():
         alias = f" [dim]({', '.join(c.aliases)})[/]" if c.aliases else ""
-        app.write(f"  {app.icon_for(c)} [bold cyan]{c.name:<10}[/] {escape(c.help)}{alias}")
+        app.write(f"  [bold cyan]{c.name:<10}[/] {escape(c.help)}{alias}")
 
 
-@registry.register("clear", "Clear the log", aliases=("cls",), icon=("🧹", "x"))
+@registry.register("clear", "Clear the log", aliases=("cls",))
 async def _clear(app, args):
     app.clear_log()
 
 
-@registry.register("echo", "Print arguments", icon=("💬", ">"))
+@registry.register("echo", "Print arguments")
 async def _echo(app, args):
     app.write(escape(" ".join(args)))
 
 
-@registry.register("time", "Show current time", icon=("🕒", "@"))
+@registry.register("time", "Show current time")
 async def _time(app, args):
     app.write(time.strftime("%Y-%m-%d %H:%M:%S %Z"))
 
 
-@registry.register("sysinfo", "Show system info", icon=("💻", "#"))
+@registry.register("sysinfo", "Show system info")
 async def _sysinfo(app, args):
     app.write(f"os      {platform.system()} {platform.release()}")
     app.write(f"python  {platform.python_version()}")
     app.write(f"machine {platform.machine()}")
 
 
-@registry.register("theme", "Cycle theme, or: theme <name>", icon=("🎨", "~"))
+@registry.register("theme", "Cycle theme, or: theme <name>")
 async def _theme(app, args):
     if args:
         name = args[0]
@@ -725,7 +762,7 @@ async def _theme(app, args):
         app.write(f"[red]unknown theme[/] (try: {', '.join(THEMES)})")
 
 
-@registry.register("bg", "Toggle the logo background", aliases=("logo",), icon=("🌄", "%"))
+@registry.register("bg", "Toggle the logo background", aliases=("logo",))
 async def _bg(app, args):
     log = app.out_log
     log.show_logo = not log.show_logo
@@ -740,16 +777,7 @@ async def _bg(app, args):
         app.write(f"background logo on ({len(log.logo_rows()[0])}x{len(log.logo_rows())})")
 
 
-@registry.register("icons", "Toggle emoji / ASCII icons", icon=("✨", "*"))
-async def _icons(app, args):
-    app.use_emoji = not app.use_emoji
-    lv = app.screen_stack[0].query_one("#cmd-list", ListView)
-    await lv.clear()
-    await lv.extend(app.sidebar_items())
-    app.write(f"icons: {'emoji' if app.use_emoji else 'ascii'}")
-
-
-@registry.register("docs", "Browse docs: docs [language] [topic]", aliases=("doc", "man"), icon=("📘", "?"))
+@registry.register("docs", "Browse docs: docs [language] [topic]", aliases=("doc", "man"))
 async def _docs(app, args):
     index = index_docs()
     if not index:
@@ -773,8 +801,7 @@ async def _docs(app, args):
     app.push_screen(DocsScreen(index, lang, topic))
 
 
-@registry.register("unclodex", "Tutorial: unclodex [on|off] (open on launch)", aliases=("tutorial", "tour"),
-                   icon=("🎓", "i"))
+@registry.register("unclodex", "Tutorial: unclodex [on|off] (open on launch)", aliases=("tutorial", "tour"))
 async def _unclodex(app, args):
     if args and args[0].lower() in ("on", "off"):
         on = args[0].lower() == "on"
@@ -785,13 +812,64 @@ async def _unclodex(app, args):
     app.push_screen(TutorialScreen())
 
 
-@registry.register("history", "Show command history", icon=("📜", "="))
+@registry.register("boot", "Fake boot sequence")
+async def _boot(app, args):
+    app.run_worker(_boot_task(app), group="fx", exclusive=True)
+
+
+@registry.register("about", "System card, neofetch style", aliases=("neofetch",))
+async def _about(app, args):
+    idx = index_docs()
+    m, sec = divmod(int(time.time() - app.started), 60)
+    art = LOGO if LOGO_W <= 60 and LOGO_H <= 12 else "UNCLODEX"
+    for line in art.splitlines():
+        app.write(f"[bold cyan]{escape(line)}[/]")
+    rows = [("os", f"{platform.system()} {platform.release()}"), ("python", platform.python_version()),
+            ("commands", str(len(registry.unique()))),
+            ("docs", f"{sum(len(v) for v in idx.values())} topics in {len(idx)} languages"),
+            ("theme", app.theme),
+            ("uptime", f"{m}m {sec}s")]
+    for k, v in rows:
+        app.write(f"[bold cyan]{k:<9}[/] {escape(str(v))}")
+
+
+@registry.register("say", "Make the cat say something: say <text>")
+async def _say(app, args):
+    lines = textwrap.wrap(" ".join(args) or "learn something today", 36)
+    w = max(len(l) for l in lines)
+    if len(lines) == 1:
+        body = [f"< {lines[0]} >"]
+    else:
+        body = ["/ " + lines[0].ljust(w) + " \\"]
+        body += ["| " + l.ljust(w) + " |" for l in lines[1:-1]]
+        body += ["\\ " + lines[-1].ljust(w) + " /"]
+    out = [" " + "_" * (w + 2), *body, " " + "-" * (w + 2),
+           r"   \   /\_/\ ", r"    \ ( o.o )", r"      > ^ <  "]
+    for line in out:
+        app.write(f"[bold yellow]{escape(line)}[/]")
+
+
+@registry.register("matrix", "Digital rain: matrix [seconds]")
+async def _matrix(app, args):
+    try:
+        secs = max(1.0, min(60.0, float(args[0]))) if args else 8.0
+    except ValueError:
+        secs = 8.0
+    app.push_screen(MatrixScreen(secs))
+
+
+@registry.register("demo", "Auto-run a showcase of everything (great for recording)")
+async def _demo(app, args):
+    app.run_worker(_demo_task(app), group="demo", exclusive=True)
+
+
+@registry.register("history", "Show command history")
 async def _history(app, args):
     for i, line in enumerate(app.history, 1):
         app.write(f"  [dim]{i:>3}[/] {escape(line)}")
 
 
-@registry.register("run", "Run a shell command: run <cmd>", aliases=("sh", "!"), icon=("⚡", "!"))
+@registry.register("run", "Run a shell command: run <cmd>", aliases=("sh", "!"))
 async def _run(app, args):
     if not args:
         app.write("[yellow]usage:[/] run <shell command>")
@@ -808,7 +886,7 @@ async def _run(app, args):
     app.write(f"[{'green' if code == 0 else 'red'}]exit {code}[/]")
 
 
-@registry.register("quit", "Exit unclodex", aliases=("exit", "q"), icon=("🚪", "<"))
+@registry.register("quit", "Exit unclodex", aliases=("exit", "q"))
 async def _quit(app, args):
     app.exit()
 
@@ -822,7 +900,7 @@ class UnclodexProvider(Provider):
         for cmd in registry.unique():
             score = matcher.match(cmd.name)
             if score > 0:
-                yield Hit(score, Text(f"{self.app.icon_for(cmd)} ") + matcher.highlight(cmd.name),
+                yield Hit(score, matcher.highlight(cmd.name),
                           partial(self.app.run_line, cmd.name), help=cmd.help)
 
 
@@ -878,8 +956,7 @@ class UnclodexApp(App):
     def __init__(self) -> None:
         super().__init__()
         self.history: list[str] = []
-        # emoji need a capable terminal: Windows Terminal or any non-Windows console
-        self.use_emoji = os.name != "nt" or bool(os.environ.get("WT_SESSION"))
+        self.started = time.time()
 
     # ---------- layout ----------
     def compose(self) -> ComposeResult:
@@ -904,12 +981,8 @@ class UnclodexApp(App):
         if tutorial_enabled():
             self.push_screen(TutorialScreen())
 
-    # ---------- icons ----------
-    def icon_for(self, cmd: Command) -> str:
-        return cmd.icon[0 if self.use_emoji else 1]
-
     def sidebar_items(self) -> list[ListItem]:
-        return [ListItem(Label(f"{self.icon_for(c)} {c.name}"), name=c.name) for c in registry.unique()]
+        return [ListItem(Label(c.name), name=c.name) for c in registry.unique()]
 
     # ---------- output helpers (used by commands) ----------
     @property
@@ -1001,17 +1074,8 @@ def _notify(msg: str) -> None:
 
 
 def _icon_file() -> Path | None:
-    """unclodex.ico next to this file if present, else the built-in icon written to the temp folder."""
-    if ICON_PATH.is_file():
-        return ICON_PATH
-    try:
-        import base64
-        import tempfile
-        out = Path(tempfile.gettempdir()) / "unclodex.ico"
-        out.write_bytes(base64.b64decode(ICON_B64))
-        return out
-    except Exception:
-        return None
+    """unclodex.ico next to this file, or None (the window then just has the default icon)."""
+    return ICON_PATH if ICON_PATH.is_file() else None
 
 
 def _set_win_icon(title: str, ico: Path | None) -> None:
@@ -1069,6 +1133,32 @@ def embed_logo(path: str) -> None:
     me.with_name(me.name + ".bak").write_text(src, encoding="utf-8")  # backup, just in case
     me.write_text(new, encoding="utf-8")
     print(f"logo embedded ({len(text.splitlines())} rows). backup: {me.name}.bak")
+
+
+def install_terminal_profile() -> None:
+    """Windows Terminal: add an 'UNCLODEX' profile (own tab icon + title) via a settings fragment.
+    Your settings.json is not touched. A terminal tab icon can only come from a profile."""
+    import json
+    if os.name != "nt":
+        raise SystemExit("Windows Terminal profiles only exist on Windows")
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    ico = base / "unclodex" / "unclodex.ico"
+    ico.parent.mkdir(parents=True, exist_ok=True)
+    src = _icon_file()
+    if not src:
+        raise SystemExit("unclodex.ico not found - put it in the same folder as unclodex.py first")
+    ico.write_bytes(src.read_bytes())  # stable copy, so the profile keeps working if you move the folder
+    frag = base / "Microsoft" / "Windows Terminal" / "Fragments" / "unclodex" / "unclodex.json"
+    frag.parent.mkdir(parents=True, exist_ok=True)
+    frag.write_text(json.dumps({"profiles": [{
+        "name": APP_NAME,
+        "commandline": f'"{_python_exe()}" "{os.path.abspath(__file__)}" --tui',
+        "startingDirectory": str(Path(__file__).resolve().parent),
+        "icon": str(ico),
+        "tabTitle": APP_NAME,
+        "suppressApplicationTitle": True,
+    }]}, indent=2), encoding="utf-8")
+    print(f"profile written: {frag}\nclose ALL Windows Terminal windows, reopen, and pick '{APP_NAME}' from the tab dropdown (the arrow next to +).")
 
 
 def install_deps() -> None:
@@ -1171,12 +1261,15 @@ def main() -> None:
     ap.add_argument("--tui", action="store_true", help="run in the terminal instead of a window")
     ap.add_argument("--console", action="store_true", help="open the window but stay attached to this console")
     ap.add_argument("--embed-logo", metavar="FILE", help="store FILE (your logo .txt) inside this script")
+    ap.add_argument("--terminal-profile", action="store_true", help="add an UNCLODEX profile (tab icon) to Windows Terminal")
     ap.add_argument("--install", action="store_true", help="pip install the window-mode dependencies")
     ap.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--port", type=int, default=8000, help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.embed_logo:
         embed_logo(a.embed_logo)
+    elif a.terminal_profile:
+        install_terminal_profile()
     elif a.install:
         install_deps()
     elif a.serve:
