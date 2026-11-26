@@ -5,6 +5,7 @@
   python unclodex.py --tui      run in the terminal instead
   python unclodex.py --console  native window, but stay attached to this console (debugging)
   python unclodex.py --embed-logo logo.txt   bake your logo .txt into this file
+  python unclodex.py --doctor   check what is installed / found (window, icon, logo)
   python unclodex.py --terminal-profile      Windows Terminal profile with the UNCLODEX tab icon
 
 Optional, next to this file:  logo.txt (ASCII art background),
@@ -59,7 +60,17 @@ from textual.widgets.option_list import Option
 
 VERSION = "0.1.0"
 APP_NAME = "UNCLODEX"                              # window title
-ICON_PATH = Path(__file__).with_name("unclodex.ico")  # window / taskbar icon, keep next to this file
+
+
+def _find_beside(patterns: tuple[str, ...]) -> Path | None:
+    """First file in this script's folder matching a pattern. Tolerates browser renames like 'unclodex (1).ico'."""
+    folder = Path(__file__).resolve().parent
+    for pat in patterns:
+        hits = sorted(folder.glob(pat))
+        if hits:
+            return hits[0]
+    return None
+
 
 BUILTIN_LOGO = r"""
  _   _  _   _   ____  _       ___   ____   _____ __  __
@@ -110,9 +121,10 @@ def load_logo_text(text: str) -> str:
     return "\n".join(l[indent:].rstrip() for l in lines)
 
 
-def load_logo(name: str = "logo.txt") -> str:
+def load_logo() -> str:
+    f = _find_beside(("logo.txt", "logo*.txt"))
     try:
-        return load_logo_text(Path(__file__).with_name(name).read_text(encoding="utf-8"))
+        return load_logo_text(f.read_text(encoding="utf-8")) if f else ""
     except OSError:
         return ""
 
@@ -1074,32 +1086,39 @@ def _notify(msg: str) -> None:
 
 
 def _icon_file() -> Path | None:
-    """unclodex.ico next to this file, or None (the window then just has the default icon)."""
-    return ICON_PATH if ICON_PATH.is_file() else None
+    """unclodex.ico next to this file (or any .ico there), else None."""
+    return _find_beside(("unclodex.ico", "unclodex*.ico", "*.ico"))
 
 
-def _set_win_icon(title: str, ico: Path | None) -> None:
-    """Windows: put our .ico on the window (title bar + taskbar). pywebview can't do this on Windows."""
+def _set_win_icon(title: str, ico: Path | None, win=None) -> None:
+    """Windows: put our .ico on the window (title bar + taskbar). pywebview can't do this on Windows by itself."""
     if os.name != "nt" or ico is None or not ico.is_file():
         return
     import ctypes
     from ctypes import c_size_t, c_uint, c_void_p
+    try:
+        win.events.shown.wait(10)  # wait until the window really exists
+    except Exception:
+        pass
     u = ctypes.windll.user32
     u.FindWindowW.restype = c_void_p
     u.LoadImageW.restype = c_void_p
     u.SendMessageW.argtypes = [c_void_p, c_uint, c_size_t, c_void_p]
-    hwnd = None
-    for _ in range(60):  # the window needs a moment to appear
-        hwnd = u.FindWindowW(None, title)
+    for pause in (0.1, 0.5, 0.9, 1.5):  # the window can reset its icon while opening, so apply a few times
+        time.sleep(pause)
+        try:  # 1) the WinForms window's own Icon property
+            from System import Action
+            from System.Drawing import Icon
+            form = win.native
+            form.Invoke(Action(lambda: setattr(form, "Icon", Icon(str(ico)))))
+        except Exception:
+            pass
+        hwnd = u.FindWindowW(None, title)  # 2) plain Win32
         if hwnd:
-            break
-        time.sleep(0.1)
-    if not hwnd:
-        return
-    for size, which in ((16, 0), (32, 1)):  # ICON_SMALL (title bar), ICON_BIG (taskbar)
-        handle = u.LoadImageW(None, str(ico), 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
-        if handle:
-            u.SendMessageW(hwnd, 0x80, which, handle)  # WM_SETICON
+            for size, which in ((16, 0), (32, 1)):  # ICON_SMALL (title bar), ICON_BIG (taskbar)
+                handle = u.LoadImageW(None, str(ico), 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+                if handle:
+                    u.SendMessageW(hwnd, 0x80, which, handle)  # WM_SETICON
 
 
 def run_tui() -> None:
@@ -1161,6 +1180,23 @@ def install_terminal_profile() -> None:
     print(f"profile written: {frag}\nclose ALL Windows Terminal windows, reopen, and pick '{APP_NAME}' from the tab dropdown (the arrow next to +).")
 
 
+def doctor() -> None:
+    """Print what this install can see, to find out why the window / icon / logo is not showing."""
+    import importlib.util as iu
+    import sys
+    folder = Path(__file__).resolve().parent
+    print(f"python   : {sys.executable}  ({platform.python_version()})")
+    print(f"folder   : {folder}")
+    for mod, why in (("textual", "the UI"), ("textual_serve", "window mode"), ("webview", "native window")):
+        print(f"{mod:<13}: {'ok' if iu.find_spec(mod) else 'MISSING'}  ({why})")
+    ico, logo = _icon_file(), _find_beside(("logo.txt", "logo*.txt"))
+    print(f"icon     : {ico.name if ico else 'NOT FOUND - need unclodex.ico in the folder'}")
+    print(f"logo     : {logo.name if logo else 'not found (using the built-in banner)'}")
+    ok = all(iu.find_spec(m) for m in ("textual_serve", "webview"))
+    print("mode     : " + ("native window" if ok else "NOT window mode - missing packages, run: python unclodex.py --install"))
+    print("files here:", ", ".join(sorted(f.name for f in folder.iterdir() if f.is_file())))
+
+
 def install_deps() -> None:
     import subprocess
     import sys
@@ -1186,6 +1222,7 @@ def run_window(detach: bool = True) -> None:
         import webview
     except ImportError:
         webview = None  # falls back to your browser
+        _notify("pywebview is not installed, so UNCLODEX opens in your browser instead.\nFix:  python unclodex.py --install")
 
     if os.name == "nt":  # own taskbar identity, so the taskbar shows our icon, not python's
         try:
@@ -1234,7 +1271,7 @@ def run_window(detach: bool = True) -> None:
             win.events.closed += closed.set
 
             def watch() -> None:
-                _set_win_icon(APP_NAME, ico)
+                _set_win_icon(APP_NAME, ico, win)
                 while not closed.is_set() and not os.path.exists(flag):
                     time.sleep(0.3)
                 if not closed.is_set():
@@ -1262,12 +1299,15 @@ def main() -> None:
     ap.add_argument("--console", action="store_true", help="open the window but stay attached to this console")
     ap.add_argument("--embed-logo", metavar="FILE", help="store FILE (your logo .txt) inside this script")
     ap.add_argument("--terminal-profile", action="store_true", help="add an UNCLODEX profile (tab icon) to Windows Terminal")
+    ap.add_argument("--doctor", action="store_true", help="show what is installed / found, to debug the window, icon, logo")
     ap.add_argument("--install", action="store_true", help="pip install the window-mode dependencies")
     ap.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--port", type=int, default=8000, help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.embed_logo:
         embed_logo(a.embed_logo)
+    elif a.doctor:
+        doctor()
     elif a.terminal_profile:
         install_terminal_profile()
     elif a.install:
