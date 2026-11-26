@@ -32,7 +32,7 @@ from textual.binding import Binding
 from textual.command import Hit, Hits, Provider
 from textual.color import Color
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.strip import Strip
 from textual.widgets import (Footer, Header, Input, Label, ListItem, ListView, Markdown,
                              OptionList, RichLog, Static)
@@ -151,6 +151,11 @@ CSS_TEXT = """
 #log { height: 1fr; padding: 0 1; background: $surface; }
 #prompt { dock: bottom; border: tall $accent; }
 #prompt:focus { border: tall $success; }
+TutorialScreen { align: center middle; }
+#tut { width: 72; max-width: 95%; height: auto; max-height: 92%; border: round $accent;
+      background: $surface; padding: 1 2; }
+#tut-step { color: $accent; text-style: bold; }
+#tut-hint { color: $text-muted; margin-top: 1; }
 DocsScreen { background: $surface; }
 #docs-title { padding: 0 1; color: $text-muted; text-style: bold; background: $panel; }
 #docs-body { height: 1fr; }
@@ -529,6 +534,117 @@ class DocsScreen(Screen):
             self.action_pane(-1)
 
 
+# ======================= tutorial =======================
+NO_TUTORIAL = HISTORY_FILE.parent / "no_tutorial"  # exists = don't open on launch
+
+TUTORIAL = [
+    ("Welcome to UNCLODEX", """\
+A terminal-style hub for learning **coding, electronics and app development**.
+Everything here is free, human-made and works offline.
+
+This quick tour takes about a minute. You can reopen it any time by typing `unclodex`."""),
+    ("The prompt", """\
+Type commands in the bar at the bottom and press **Enter**.
+
+- **Tab** completes a command name
+- **↑ / ↓** browses what you typed before
+- `help` lists every command
+
+Try typing `help` after this tour."""),
+    ("Sidebar and palette", """\
+The left sidebar lists all commands. Pick one with **Enter** or a click and it is placed in the prompt for you.
+
+- **Ctrl+P** opens the command palette: search for any command by name
+- **Ctrl+B** hides or shows the sidebar
+- **F1** runs `help`"""),
+    ("Docs", """\
+Type `docs` to open the learning docs: **language → topic → info**.
+
+- `docs python` jumps straight to a language
+- `docs python loops` jumps straight to a topic
+- **← / →** switch panes, **Esc** goes back"""),
+    ("Make it yours", """\
+- `theme` cycles the colour themes
+- `bg` toggles the logo background
+- `icons` switches emoji icons and plain ASCII icons
+- **Ctrl+L** clears the screen"""),
+    ("You're ready", """\
+- `run <command>` runs a shell command and shows its output
+- `quit` or **Ctrl+Q** exits
+- `unclodex` reopens this tour, `unclodex off` stops it opening on launch
+
+Happy learning!"""),
+]
+
+
+def tutorial_enabled() -> bool:
+    return not NO_TUTORIAL.exists()
+
+
+def set_tutorial_enabled(on: bool) -> None:
+    try:
+        if on:
+            NO_TUTORIAL.unlink(missing_ok=True)
+        else:
+            NO_TUTORIAL.parent.mkdir(parents=True, exist_ok=True)
+            NO_TUTORIAL.touch()
+    except OSError:
+        pass
+
+
+class TutorialScreen(ModalScreen[None]):
+    """Step-by-step tour. Opens on launch (until switched off) and via the `unclodex` command."""
+
+    BINDINGS = [
+        Binding("right,enter,space", "next", "Next"),
+        Binding("left,backspace", "prev", "Back"),
+        Binding("escape", "close", "Skip"),
+        Binding("n", "never", "Toggle launch"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.page = 0
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="tut"):
+            yield Static(id="tut-step")
+            yield Markdown(id="tut-body")
+            yield Static(id="tut-hint")
+
+    def on_mount(self) -> None:
+        self.show_page()
+
+    def show_page(self) -> None:
+        title, body = TUTORIAL[self.page]
+        n = len(TUTORIAL)
+        dots = " ".join("●" if i == self.page else "○" for i in range(n))
+        self.query_one("#tut-step", Static).update(f"{dots}   {self.page + 1}/{n}")
+        self.query_one("#tut-body", Markdown).update(f"# {title}\n\n{body}")
+        go = "finish" if self.page == n - 1 else "next"
+        launch = "open on launch: off" if not tutorial_enabled() else "open on launch: on"
+        self.query_one("#tut-hint", Static).update(
+            f"[b]Enter[/] {go}  ·  [b]←[/] back  ·  [b]Esc[/] skip  ·  [b]n[/] {launch}")
+
+    def action_next(self) -> None:
+        if self.page >= len(TUTORIAL) - 1:
+            self.dismiss()
+        else:
+            self.page += 1
+            self.show_page()
+
+    def action_prev(self) -> None:
+        self.page = max(0, self.page - 1)
+        self.show_page()
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def action_never(self) -> None:
+        set_tutorial_enabled(not tutorial_enabled())
+        self.show_page()
+
+
 # ======================= commands =======================
 @dataclass
 class Command:
@@ -657,6 +773,18 @@ async def _docs(app, args):
     app.push_screen(DocsScreen(index, lang, topic))
 
 
+@registry.register("unclodex", "Tutorial: unclodex [on|off] (open on launch)", aliases=("tutorial", "tour"),
+                   icon=("🎓", "i"))
+async def _unclodex(app, args):
+    if args and args[0].lower() in ("on", "off"):
+        on = args[0].lower() == "on"
+        set_tutorial_enabled(on)
+        app.write(f"tutorial on launch: [bold]{'on' if on else 'off'}[/]")
+        return
+    app.write("[green]Welcome to unclodex![/]")
+    app.push_screen(TutorialScreen())
+
+
 @registry.register("history", "Show command history", icon=("📜", "="))
 async def _history(app, args):
     for i, line in enumerate(app.history, 1):
@@ -773,6 +901,8 @@ class UnclodexApp(App):
         self.query_one(PromptInput).reset_pos()
         self.write("[bold cyan]unclodex[/] ready. Type [bold]help[/] to get started.")
         self.query_one(PromptInput).focus()
+        if tutorial_enabled():
+            self.push_screen(TutorialScreen())
 
     # ---------- icons ----------
     def icon_for(self, cmd: Command) -> str:
